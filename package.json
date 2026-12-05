@@ -10,11 +10,14 @@
     "check": "tsc --noEmit",
     "preview": "vite preview --host 127.0.0.1 --port 5227 --strictPort",
     "test:browser": "node --experimental-strip-types scripts/browser-test.mjs",
-    "tune": "node --experimental-strip-types scripts/tune.mjs"
+    "tune": "node --experimental-strip-types scripts/tune.mjs",
+    "test:coverage": "vitest run --coverage"
   },
   "devDependencies": {
     "@playwright/test": "^1.55.0",
     "@types/node": "^24.0.0",
+    "@vitest/coverage-istanbul": "5.1.0",
+    "jsdom": "31.0.1",
     "typescript": "^7.0.2",
     "vite": "^8.3.5",
     "vitest": "^5.1.0"
