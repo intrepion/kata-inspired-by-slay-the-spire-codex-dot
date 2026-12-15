@@ -16,14 +16,24 @@ async function mount(run?: Run) {
     localStorage.setItem(SAVE_KEY, serialize(run));
   }
   localStorage.setItem("separate-project", "untouched");
+  await boot();
+}
+
+async function boot() {
+  if (keyboard) document.removeEventListener("keydown", keyboard);
   const add = document.addEventListener.bind(document);
-  vi.spyOn(document, "addEventListener").mockImplementation((type, callback, options) => {
+  const spy = vi.spyOn(document, "addEventListener").mockImplementation((type, callback, options) => {
     if (type === "keydown") keyboard = callback as EventListener;
     add(type, callback, options);
   });
-  vi.resetModules();
-  await import("../src/main");
+  try {
+    vi.resetModules();
+    await import("../src/main");
+  } finally {
+    spy.mockRestore();
+  }
 }
+
 afterEach(() => {
   if (keyboard) document.removeEventListener("keydown", keyboard);
   keyboard = undefined;
@@ -154,4 +164,112 @@ test("an exhausted run restores its outcome, not a new run", async () => {
   expect(saved().hp).toBe(0);
   click("main [data-overlay='deck']");
   expect(document.querySelector(".modal")?.textContent).toContain("Deck");
+});
+
+test("a browser with blocked storage keeps a temporary expedition playable", async () => {
+  const blocked = () => { throw new DOMException("Storage unavailable", "SecurityError"); };
+  const load = vi.spyOn(Storage.prototype, "getItem").mockImplementation(blocked);
+  const save = vi.spyOn(Storage.prototype, "setItem").mockImplementation(blocked);
+  document.body.innerHTML = '<div id="app"></div>';
+  await boot();
+  expect(document.querySelector(".save-state")?.textContent).toContain("Could not save");
+  expect(load).toHaveBeenCalledWith(SAVE_KEY);
+  click('[data-node="0-1"]');
+  expect(document.querySelector("h1")?.textContent).toContain("Hold your ground");
+  click("[data-end]");
+  expect(document.querySelector(".combat-heading .eyebrow")?.textContent).toContain("TURN 2");
+  expect(save).toHaveBeenCalledWith(SAVE_KEY, expect.stringContaining('"turn":2'));
+});
+
+test("clicks and hotkeys cannot bypass energy or map restrictions", async () => {
+  const run = newRun();
+  expect(chooseNode(run, "0-1")).toBe(true);
+  run.combat!.energy = 0;
+  await mount(run);
+  const first = run.combat!.hand[0];
+  const play = button(`[data-play="${first.id}"]`);
+  expect(play.disabled).toBe(true);
+  key("1");
+  play.dataset.play = "9000";
+  play.dispatchEvent(new MouseEvent("click"));
+  expect(saved()).toEqual(run);
+  click("[data-end]");
+  expect(saved().combat!.turn).toBe(2);
+
+  click("[data-restart]");
+  const confirm = button("[data-new]");
+  confirm.focus();
+  expect(key("Tab"), "focus in the middle need not wrap").toBe(true);
+  click("[data-new]");
+  expect(key("Enter"), "map does not consume combat shortcuts").toBe(true);
+  expect(saved().phase).toBe("map");
+});
+
+test("the summit displays live enemy intents and persists a victory", async () => {
+  const run = route(4);
+  expect(chooseNode(run, "5-1")).toBe(true);
+  const c = run.combat!;
+  const foe = c.enemies[0];
+  foe.name = 'Keeper & <light> "watch"';
+  c.strength = 3;
+  foe.weak = 1;
+  foe.step = 2;
+  foe.hp = 1;
+  await mount(run);
+  expect(document.querySelector("h1")?.textContent).toContain("A light worth guarding");
+  expect(document.querySelector(".hero .status")?.textContent).toContain("3 Strength");
+  expect(button("[data-target]").getAttribute("aria-label")).toContain('Keeper & <light> "watch"');
+  expect(button("[data-target]").getAttribute("aria-label")).toContain("damage times 2");
+  expect(button("[data-target]").textContent).toContain("Weak 1");
+  click("[data-end]");
+  expect(button("[data-target]").getAttribute("aria-label")).toContain("Will gain 3 Strength");
+  click("[data-end]");
+  expect(button("[data-target]").textContent).toContain("Strength 3");
+  const attack = saved().combat!.hand.find(c => rule(c).target)!;
+  click(`[data-play="${attack.id}"]`);
+  click("[data-target]");
+  expect(saved().phase).toBe("won");
+  expect(document.querySelector("h1")?.textContent).toContain("A dawn of your own");
+  expect(document.querySelector("footer [role=status]")?.textContent).toContain("beacon is lit");
+});
+
+test("ordinary reward skip and Hearth recovery preserve the deck", async () => {
+  const run = newRun();
+  expect(chooseNode(run, "0-1")).toBe(true);
+  run.combat!.enemies[0].hp = 1;
+  const attack = run.combat!.hand.find(c => rule(c).target)!;
+  expect(play(run, attack.id, 1)).toBe(true);
+  await mount(run);
+  click('[data-reward="skip"]');
+  expect(saved().deck).toEqual(run.deck);
+
+  const hearth = route(3);
+  hearth.hp = 30;
+  hearth.deck[0].upgraded = true;
+  expect(chooseNode(hearth, "4-1")).toBe(true);
+  await mount(hearth);
+  expect(document.querySelector(`[data-choice="${hearth.deck[0].id}"]`)).toBeNull();
+  click('[data-choice="special"]');
+  expect(saved().hp).toBe(49);
+  expect(saved().deck).toEqual(hearth.deck);
+});
+
+test("defeated foes stay visible but untargetable beside a living guard", async () => {
+  const run = route(1);
+  expect(chooseNode(run, "2-0")).toBe(true);
+  const [first, second] = run.combat!.enemies;
+  first.hp = 1;
+  const attack = run.combat!.hand.find(c => rule(c).target)!;
+  await mount(run);
+  click(`[data-play="${attack.id}"]`);
+  click(`[data-target="${first.id}"]`);
+  const defeated = button(`[data-target="${first.id}"]`);
+  expect(defeated.disabled).toBe(true);
+  expect(defeated.textContent).toContain("DEFEATED");
+  expect(saved().phase).toBe("combat");
+  click("[data-end]");
+  const guard = button(`[data-target="${second.id}"]`);
+  expect(guard.disabled).toBe(false);
+  expect(guard.querySelector(".status")?.textContent).toContain("4 Block");
+  expect(saved().combat!.enemies[0].step).toBe(0);
 });
