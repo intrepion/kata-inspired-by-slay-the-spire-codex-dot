@@ -6,6 +6,7 @@ import {
   play,
   endTurn,
   draw,
+  description,
   rule,
   intent,
   takeReward,
@@ -302,4 +303,121 @@ describe("save log validation", () => {
     s.log = [];
     expect(restore(serialize(s))).toBeNull();
   });
+});
+
+describe("card upgrade and encounter boundaries", () => {
+  it.each([
+    ["bash", "weak", 3, "Apply 3 Weak."],
+    ["focus", "strength", 3, "Removed for this combat."],
+    ["siphon", "heal", 5, "Heal 5 HP."],
+    ["surge", "energy", 3, "Gain 3 energy."],
+    ["sweep", "damage", 8, "Deal 8 damage to ALL foes."],
+  ] as const)("describes upgraded %s without changing its base rule", (kind, effect, value, text) => {
+    const base = {id: 1, kind, upgraded: false};
+    const original = rule(base);
+    const upgraded = {...base, upgraded: true};
+    expect(rule(upgraded)[effect]).toBe(value);
+    expect(description(upgraded)).toContain(text);
+    expect(rule(base)).toEqual(original);
+  });
+
+  it("ignores draw outside combat and unknown hand IDs in combat", () => {
+    const run = newRun();
+    const initial = serialize(run);
+    draw(run, 2);
+    expect(serialize(run)).toBe(initial);
+    expect(chooseNode(run, "0-1")).toBe(true);
+    const fighting = serialize(run);
+    expect(legalNodes(run)).toEqual([]);
+    expect(play(run, run.nextId + 10)).toBe(false);
+    expect(serialize(run)).toBe(fighting);
+  });
+
+  it("gains energy immediately and exhausts Borrowed Dawn", () => {
+    const run = battle();
+    hand(run, ["surge"]);
+    const card = run.combat!.hand[0];
+    card.upgraded = true;
+    expect(play(run, card.id)).toBe(true);
+    expect(run.combat!.energy).toBe(6);
+    expect(run.combat!.exhaust).toEqual([card]);
+    expect(run.combat!.hand).toEqual([]);
+  });
+
+  it("applies the Warden's growth and each hit of its next attack", () => {
+    const run = newRun();
+    run.path = ["0-1", "1-0"];
+    run.tier = 1;
+    run.lane = 0;
+    expect(chooseNode(run, "2-1")).toBe(true);
+    const foe = run.combat!.enemies[0];
+    expect(endTurn(run)).toBe(true);
+    expect(run.hp).toBe(53);
+    expect(intent(foe)).toMatchObject({type: "grow", amount: 2});
+    expect(endTurn(run)).toBe(true);
+    expect(foe.strength).toBe(2);
+    expect(run.hp).toBe(53);
+    expect(intent(foe)).toMatchObject({type: "attack", amount: 9, hits: 2});
+    expect(endTurn(run)).toBe(true);
+    expect(run.hp).toBe(35);
+    expect(run.log[0]).toContain("9 × 2");
+  });
+
+  it("declines off-route and invalid archive offers without spending a card", () => {
+    const run = newRun();
+    expect(event(run, null)).toBe(false);
+    run.path = ["0-0"];
+    run.lane = 0;
+    run.tier = 0;
+    expect(chooseNode(run, "1-0")).toBe(true);
+    const card = run.deck[0];
+    const archive = serialize(run);
+    expect(event(run, 9000)).toBe(false);
+    expect(serialize(run)).toBe(archive);
+    run.deck.length = 5;
+    expect(event(run, card.id)).toBe(false);
+    expect(run.deck).toHaveLength(5);
+    expect(run.phase).toBe("event");
+  });
+});
+
+describe("save phase and route consistency", () => {
+  it.each(["null", "false", "73", '"text"'])("rejects a save rooted at %s", raw => {
+    expect(restore(raw)).toBeNull();
+  });
+
+  it("rejects contradictory saved map, reward and victory states", () => {
+    const run = newRun();
+    function reject(s: Run, patch: Partial<Run>) {
+      expect(restore(serialize(s))).toEqual(s);
+      expect(restore(serialize({...s, ...patch}))).toBeNull();
+    }
+    reject(run, {lane: 2});
+    reject(run, {rewards: ["flare"]});
+    reject(run, {hp: 0});
+    const fight = battle();
+    reject(run, {combat: fight.combat});
+    reject(fight, {phase: "won"});
+    const foe = fight.combat!.enemies[0];
+    foe.hp = 1;
+    const attack = fight.combat!.hand.find(c => rule(c).target)!;
+    expect(play(fight, attack.id, foe.id)).toBe(true);
+    expect(fight.phase).toBe("reward");
+    reject(fight, {rewards: []});
+    reject(fight, {rewards: ["flare", "flare", "flare"]});
+    reject(fight, {phase: "won", rewards: []});
+  });
+});
+
+it("does not duplicate a Brass Feather already present in a restored archive", () => {
+  const run = newRun();
+  run.path = ["0-0"];
+  run.lane = 0;
+  run.tier = 0;
+  expect(chooseNode(run, "1-0")).toBe(true);
+  run.embers.push("Brass Feather");
+  const reopened = restore(serialize(run))!;
+  expect(reopened).toEqual(run);
+  expect(event(reopened, null)).toBe(true);
+  expect(reopened.embers.filter(ember => ember === "Brass Feather")).toHaveLength(1);
 });
